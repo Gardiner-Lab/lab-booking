@@ -5,6 +5,24 @@ and the project uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-11-29
+
+### Changed
+- **A booking that has ended is kept as it was.** It is the calendar's record of who used what, and
+  when, so once over nobody cancels, moves or changes it, its managers included, and someone tagged
+  in it no longer takes themselves out. Its dialog opens read-only and says why. A booking under way
+  can still be run on or cut short.
+
+### Fixed
+- **Finding a free slot offers what can actually be booked.** Asked for 45 minutes, a thing booked in
+  steps of 30 was offered as "Book 09:00–09:45", and booking that was refused for not being on its
+  steps; asked for 15, everything booked for at least 30 was left out, and the search said nothing was
+  free and to try a shorter time. Each thing is now offered for the shortest booking it takes that
+  covers what was asked, and the slot says so when that is longer.
+- **Time already gone cannot be dragged on in the calendar.** A drag there opened the booking form,
+  to be turned down only once it was filled in; it is turned down at once now, and the hours of today
+  already gone are shaded as a past day is.
+
 ## [0.6.0] - 2026-11-20
 
 ### Added

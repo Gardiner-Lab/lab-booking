@@ -85,6 +85,8 @@
     background-image: linear-gradient(var(--line) 1px, transparent 1px); background-size: 100% var(--hour); }
 .cal-col.today { background-color: var(--today); }
 .cal-col.past { background-color: #fbfaf7; }
+/* Today's hours already gone: the same shade as a whole past day, under the bookings, and no target. */
+.cal-col .gone { position: absolute; left: 0; right: 0; background-color: #fbfaf7; pointer-events: none; z-index: 0; }
 .closed { position: absolute; left: 0; right: 0; background: var(--closed); opacity: .75; pointer-events: none; }
 .now { position: absolute; left: -1px; right: 0; height: 2px; background: #ef4444; z-index: 3; pointer-events: none; }
 .now::before { content: ''; position: absolute; left: -4px; top: -4px; width: 10px; height: 10px; border-radius: 50%; background: #ef4444; }

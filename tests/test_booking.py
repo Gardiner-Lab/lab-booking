@@ -353,3 +353,112 @@ def test_the_demo_sees_only_the_demos(as_user, world):
     # A real lab sharing with the demo's lab does not reach it either.
     as_user('ana').put(f"/api/resources/{room['id']}", json={'everyone': False, 'shares': [{'type': 'lab', 'id': 'lab-j'}]})
     assert room['id'] not in seen('jo')
+
+
+# --- the search offers what can be booked -------------------------------------------
+
+def _book_slot(client, slot, minutes):
+    """Book a slot the way its "Book" button does: from its start, for the length given."""
+    start = datetime.fromisoformat(slot['start'].replace('Z', '+00:00'))
+    end = start + timedelta(minutes=minutes)
+    return client.post('/api/bookings', json={'resource_id': slot['resource_id'],
+                                              'start': start.isoformat(), 'end': end.isoformat()})
+
+
+def test_a_length_off_the_steps_is_offered_as_a_length_that_can_be_booked(as_user):
+    """
+    Asked for 45 minutes, a room booked in steps of 30 was offered as "Book 09:00-09:45", and booking
+    that was refused for not being on its steps. It is offered for the next whole step: 60.
+    """
+    ana, ben = as_user('ana'), as_user('ben')
+    add(ana)                                    # steps of 30, at least 30
+    day = weekday_ahead()
+    q = {'from': day.isoformat(), 'to': day.isoformat(), 'minutes': 45, 'time_from': '09:00', 'time_until': '12:00'}
+    slots = ben.get('/api/free', query_string=q).get_json()['slots']
+    assert slots, 'the room is free all morning'
+    assert all(s['minutes'] == 60 for s in slots), [s['minutes'] for s in slots]
+    res = _book_slot(ben, slots[0], slots[0]['minutes'])
+    assert res.status_code == 201, res.get_json()
+
+
+def test_a_length_shorter_than_the_least_is_offered_as_the_least(as_user):
+    """
+    Asked for 15 minutes, everything that is booked for at least 30 was left out, so nothing was found;
+    and the search said to try a shorter time. It is offered for its shortest booking instead.
+    """
+    ana, ben = as_user('ana'), as_user('ben')
+    add(ana)                                    # at least 30
+    day = weekday_ahead()
+    q = {'from': day.isoformat(), 'to': day.isoformat(), 'minutes': 15, 'time_from': '09:00', 'time_until': '12:00'}
+    slots = ben.get('/api/free', query_string=q).get_json()['slots']
+    assert slots, 'the room is free all morning'
+    assert slots[0]['minutes'] == 30
+    assert _book_slot(ben, slots[0], slots[0]['minutes']).status_code == 201
+
+
+def test_a_length_the_thing_cannot_take_is_still_left_out(as_user):
+    ana, ben = as_user('ana'), as_user('ben')
+    add(ana)                                    # at most 240
+    day = weekday_ahead()
+    q = {'from': day.isoformat(), 'to': day.isoformat(), 'minutes': 300}
+    assert ben.get('/api/free', query_string=q).get_json()['slots'] == []
+
+
+def test_every_length_the_search_offers_can_be_booked(as_user):
+    """The contract: whatever the search offers, its Book button books."""
+    ana, ben = as_user('ana'), as_user('ben')
+    add(ana)
+    add(ana, name='Bench', step_minutes=15, min_minutes=15, max_minutes=480)
+    for minutes in (15, 30, 45, 60, 90, 120, 180, 240):
+        day = weekday_ahead(days=3 + minutes // 15)    # a fresh day each, so earlier bookings do not get in the way
+        q = {'from': day.isoformat(), 'to': day.isoformat(), 'minutes': minutes, 'time_from': '08:00', 'time_until': '18:00'}
+        for slot in ben.get('/api/free', query_string=q).get_json()['slots']:
+            assert slot['minutes'] >= minutes
+            res = _book_slot(ben, slot, slot['minutes'])
+            assert res.status_code == 201, (minutes, slot['resource']['name'], res.get_json())
+            break
+
+
+# --- what has happened is kept --------------------------------------------------------
+
+def _clock(monkeypatch, day, hhmm):
+    """Move the tool's clock to a time on a day, as though that time had come."""
+    from app import times
+    moment = datetime.fromisoformat(at(day, hhmm)).astimezone(ZoneInfo('UTC'))
+    monkeypatch.setattr(times, 'now', lambda: moment)
+
+
+def test_a_booking_that_has_ended_is_kept_as_it_was(as_user, monkeypatch):
+    """
+    It is the calendar's record of who used what, and when: once over, nobody -- not whoever booked
+    it, not its managers, not someone tagged in it -- cancels it, moves it, changes it, or leaves it.
+    """
+    ana, ben, cal = as_user('ana'), as_user('ben'), as_user('cal')
+    room = add(ana)                                         # ana manages it
+    day = weekday_ahead()
+    b = book(ben, room, day, '10:00', '11:00', title='Imaging', people=['cal']).get_json()['booking']
+    _clock(monkeypatch, day, '12:00')
+
+    seen = ben.get(f"/api/bookings/{b['id']}").get_json()['booking']
+    assert seen['ended'] is True and seen['can_edit'] is False
+    for who in (ben, ana):                                  # whoever booked it, and its manager
+        assert who.delete(f"/api/bookings/{b['id']}").status_code == 400
+        assert who.put(f"/api/bookings/{b['id']}", json={'title': 'Renamed'}).status_code == 400
+        assert who.put(f"/api/bookings/{b['id']}", json={'end': at(day, '11:30')}).status_code == 400
+    res = cal.delete(f"/api/bookings/{b['id']}/people/me")  # someone tagged in it
+    assert res.status_code == 400 and 'already happened' in res.get_json()['error']
+    kept = ben.get(f"/api/bookings/{b['id']}").get_json()['booking']
+    assert kept['title'] == 'Imaging' and kept['status'] != 'cancelled' and kept['people'] == ['cal']
+
+
+def test_a_booking_under_way_can_still_change(as_user, monkeypatch):
+    """Locked once over, not before: one under way can still be run on, or cut short."""
+    ana, ben = as_user('ana'), as_user('ben')
+    room = add(ana)
+    day = weekday_ahead()
+    b = book(ben, room, day, '10:00', '11:00').get_json()['booking']
+    _clock(monkeypatch, day, '10:30')
+    seen = ben.get(f"/api/bookings/{b['id']}").get_json()['booking']
+    assert seen['ended'] is False and seen['can_edit'] is True
+    res = ben.put(f"/api/bookings/{b['id']}", json={'end': at(day, '11:30')})
+    assert res.status_code == 200, res.get_json()

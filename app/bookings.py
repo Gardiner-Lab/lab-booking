@@ -57,13 +57,27 @@ def standing(rows) -> list:
     return [r for r in rows if not (r['booked_by'] in gone and r['ends_at'] > gone[r['booked_by']])]
 
 
+ENDED = 'It has already happened, so it is kept as it was'
+
+
+def ended(row) -> bool:
+    """
+    Over: a record of what was used, and by whom. It is kept as it was -- not cancelled, moved,
+    changed, or left by someone tagged in it, by anyone, its managers included -- since it is the
+    calendar's account of past use, and what notebooks point at. Until its end it can still change,
+    so a booking under way can be cut short or run on.
+    """
+    return times.load(row['ends_at']) <= times.now()
+
+
 def to_dict(person: Person, row, resource, people: List[str]) -> dict:
     mine = row['booked_by'] == person.username
     return {'id': row['id'], 'resource_id': row['resource_id'], 'start': row['starts_at'], 'end': row['ends_at'],
             'title': row['title'], 'notes': row['notes'], 'kind': row['kind'], 'status': row['status'],
             'booked_by': row['booked_by'], 'people': people, 'mine': mine,
             'tagged': person.username in people,
-            'can_edit': row['status'] != 'cancelled' and (mine or res.can_manage(person, resource)),
+            'ended': ended(row),
+            'can_edit': row['status'] != 'cancelled' and not ended(row) and (mine or res.can_manage(person, resource)),
             'resource': {'name': resource['name'], 'kind': resource['kind'], 'location': resource['location'],
                          'colour': resource['colour']}}
 
@@ -292,6 +306,8 @@ def update(person: Person, booking_id: str, data: dict) -> dict:
             raise Forbidden('Only whoever booked it, or its managers, change it')
         if row['status'] == 'cancelled':
             raise ValueError('It was cancelled')
+        if ended(row):
+            raise ValueError(ENDED)
         resource = res._get(conn, str(data.get('resource_id') or row['resource_id']))
         manager = res.can_manage(person, resource)
         if resource['id'] != old_resource['id'] and not (
@@ -334,6 +350,8 @@ def cancel(person: Person, booking_id: str) -> None:
             raise NotFound('No such booking')
         if not (row['booked_by'] == person.username or res.can_manage(person, res._get(conn, row['resource_id']))):
             raise Forbidden('Only whoever booked it, or its managers, cancel it')
+        if ended(row):
+            raise ValueError(ENDED)
         conn.execute("UPDATE bookings SET status = 'cancelled', cancelled_at = ?, cancelled_by = ? WHERE id = ?",
                      (times.store(times.now()), person.username, booking_id))
 
@@ -341,6 +359,9 @@ def cancel(person: Person, booking_id: str) -> None:
 def leave(person: Person, booking_id: str) -> None:
     """Someone tagged takes themselves out."""
     with connect() as conn:
+        row = conn.execute('SELECT * FROM bookings WHERE id = ?', (booking_id,)).fetchone()
+        if row is not None and ended(row):
+            raise ValueError(ENDED)        # who was there is part of what is kept
         found = conn.execute('DELETE FROM booking_people WHERE booking_id = ? AND username = ?',
                              (booking_id, person.username)).rowcount
     if not found:
@@ -368,6 +389,24 @@ def _free_spans(rows, capacity: int, start: datetime, end: datetime) -> List[tup
             else:
                 free.append((a, b))
     return free
+
+
+def bookable_length(resource, minutes: int) -> Optional[int]:
+    """
+    The shortest booking of this thing that gives at least `minutes`: its own minimum when that is
+    longer, rounded up to its steps. None when even that is longer than it may be booked for.
+
+    The search used to offer the length asked for as it stood. Asked for 45 minutes, a thing booked in
+    steps of 30 was offered as "Book 09:00-09:45", and booking it was refused for not being on its
+    steps; asked for 15, everything with a 30-minute minimum was left out, and the search said nothing
+    was free -- and to try a shorter time.
+    """
+    step = resource['step_minutes'] or 1
+    need = max(int(minutes), resource['min_minutes'] or 0)
+    need = -(-need // step) * step
+    if resource['max_minutes'] and need > resource['max_minutes']:
+        return None
+    return need
 
 
 def _on_step(value: datetime, step: int) -> datetime:
@@ -400,13 +439,14 @@ def free(person: Person, *, day_from: date, day_to: date, minutes: int, query: s
                 if (not kind or r['kind'].casefold() == kind.casefold()) and r['capacity'] >= min_capacity
                 and all(any(w in (r[k] or '').casefold() for k in ('name', 'kind', 'location', 'description'))
                         for w in words)
-                and minutes >= r['min_minutes'] and (not r['max_minutes'] or minutes <= r['max_minutes'])]
+                and bookable_length(r, minutes) is not None]
     now = times.now()
     range_start, range_end = max(times.at(day_from, 0), now), times.at(day_to, 24 * 60)
     slots = []
     with connect() as conn:
         rows_of = {r['id']: _overlapping(conn, r['id'], range_start, range_end) for r in matching}
     for r in matching:
+        need = bookable_length(r, minutes)
         until = range_end
         if r['advance_days'] and not r['can_manage']:
             until = min(until, now + timedelta(days=r['advance_days']))
@@ -429,9 +469,9 @@ def free(person: Person, *, day_from: date, day_to: date, minutes: int, query: s
                 if e <= s:
                     continue
                 s = _on_step(s, r['step_minutes'])
-                if (e - s).total_seconds() / 60 >= minutes:
+                if (e - s).total_seconds() / 60 >= need:
                     slots.append({'resource_id': r['id'], 'resource': {k: r[k] for k in ('name', 'kind', 'location', 'colour',
                                                                                            'capacity', 'step_minutes')},
-                                  'start': times.store(s), 'end': times.store(e)})
+                                  'start': times.store(s), 'end': times.store(e), 'minutes': need})
     slots.sort(key=lambda s: (s['start'], s['resource']['name'].casefold()))
     return slots[:MAX_SLOTS]
