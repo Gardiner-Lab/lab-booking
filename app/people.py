@@ -8,6 +8,10 @@ marked in the suite's account directory (MoClo's users table); labs, who is a
 lab admin in each, and the chair groups labs are in, are in the suite's own
 database. Both are read, never written.
 
+An administrator manages accounts and access in the suite's portal, and has no
+more rights here than anyone else: in each lab they are a member of, what their
+role there gives; a lab's rooms and equipment are its lab admins' to run.
+
 Only run this behind the suite's proxy: reachable directly, anyone could set
 the header themselves.
 """
@@ -135,9 +139,7 @@ class Person:
 
     @property
     def admin_lab_ids(self) -> Set[str]:
-        """The labs whose rooms and equipment they manage: lab admins their own; administrators every lab."""
-        if self.is_admin:
-            return {lab['id'] for lab in labs()}
+        """The labs whose rooms and equipment they manage: those they are lab admin of (an administrator too, no more)."""
         return {m['lab_id'] for m in self.labs if m['lab_admin']}
 
     @property
@@ -147,17 +149,18 @@ class Person:
 
     @property
     def in_demo(self) -> bool:
-        return not self.is_admin and bool(self.lab_ids) and self.lab_ids <= demo_lab_ids()
+        return bool(self.lab_ids) and self.lab_ids <= demo_lab_ids()
 
     @property
     def can_add(self) -> bool:
         return bool(self.admin_lab_ids)
 
     def to_dict(self) -> dict:
-        return {'username': self.username, 'is_admin': self.is_admin,
+        # The role here is what their labs give them; being an administrator of the suite adds nothing.
+        return {'username': self.username,
                 'labs': [{'id': m['lab_id'], 'name': m['lab'], 'lab_admin': m['lab_admin']} for m in self.labs],
                 'can_add': self.can_add,
-                'role': 'admin' if self.is_admin else 'lab_admin' if any(m['lab_admin'] for m in self.labs) else 'member'}
+                'role': 'lab_admin' if any(m['lab_admin'] for m in self.labs) else 'member'}
 
 
 def current() -> Optional[Person]:

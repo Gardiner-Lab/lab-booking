@@ -5,6 +5,15 @@ and the project uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- **An administrator has no extra rights in Booking.** The suite's administrators manage accounts and
+  access on the suite's dashboard; here they are like anyone else. They no longer see every lab's rooms
+  and equipment, nor add, change, retire or remove them, nor move or cancel other people's bookings on
+  them. In a lab they belong to, they have what their role there gives them: a lab admin of a lab runs
+  that lab's rooms and equipment, as before. What is shared with everyone is still seen by everyone.
+  The "Rooms & equipment" tab is offered to lab admins only, and the page no longer marks an
+  administrator as "admin".
+
 ## [0.6.1] - 2026-11-29
 
 ### Changed

@@ -23,13 +23,14 @@ def world(monkeypatch):
     A suite with two chair groups: Plant Biology (the Gardiner and Smith labs) and
     Chemistry (the Jones lab), and the Lone lab in none. ana leads and runs the
     Gardiner lab (lab admin); lead leads it without running it; ben and cal are
-    members; sam is in Smith, jo in Jones, lou in Lone; boss is an administrator.
+    members; sam is in Smith, jo in Jones, lou in Lone; boss is an administrator
+    in no lab, and chief an administrator who is a member of the Smith lab.
     """
     d = tempfile.mkdtemp()
     paths = {k: os.path.join(d, f'{k}.db') for k in ('booking', 'moclo', 'suite')}
-    users = ('ana', 'lead', 'ben', 'cal', 'sam', 'jo', 'lou', 'boss')
+    users = ('ana', 'lead', 'ben', 'cal', 'sam', 'jo', 'lou', 'boss', 'chief')
     _make(paths['moclo'], 'CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT UNIQUE, is_admin INTEGER DEFAULT 0);',
-          [('INSERT INTO users VALUES (?, ?, ?)', (u, u, 1 if u == 'boss' else 0)) for u in users + ('system',)])
+          [('INSERT INTO users VALUES (?, ?, ?)', (u, u, 1 if u in ('boss', 'chief') else 0)) for u in users + ('system',)])
     _make(paths['suite'],
           'CREATE TABLE chair_groups (id TEXT PRIMARY KEY, name TEXT);'
           'CREATE TABLE labs (id TEXT PRIMARY KEY, name TEXT, chair_group_id TEXT);'
@@ -42,7 +43,7 @@ def world(monkeypatch):
           + [('INSERT INTO lab_members (username, lab_id, role, lab_admin) VALUES (?, ?, ?, ?)', m) for m in
              (('ana', 'lab-g', 'lab_lead', 1), ('lead', 'lab-g', 'lab_lead', 0), ('ben', 'lab-g', 'member', 0),
               ('cal', 'lab-g', 'member', 0), ('sam', 'lab-s', 'member', 0), ('jo', 'lab-j', 'member', 0),
-              ('lou', 'lab-l', 'member', 0))])
+              ('lou', 'lab-l', 'member', 0), ('chief', 'lab-s', 'member', 0))])
     for key, env in (('booking', 'BOOKING_DATABASE_PATH'), ('moclo', 'MOCLO_DATABASE_PATH'), ('suite', 'SUITE_DATABASE_PATH')):
         monkeypatch.setenv(env, paths[key])
     from app import db

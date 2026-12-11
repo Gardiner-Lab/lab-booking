@@ -47,7 +47,8 @@ def test_lab_admins_add_equipment_for_their_own_lab(as_user):
     assert ana.post('/api/resources', json={**ROOM, 'owner_lab_id': 'lab-s'}).status_code == 403
     for name in ('lead', 'ben'):        # a lab lead who is not lab admin, a member
         assert as_user(name).post('/api/resources', json=ROOM).status_code == 403
-    assert as_user('boss').post('/api/resources', json={**ROOM, 'owner_lab_id': 'lab-j'}).status_code == 201
+    # An administrator is no lab admin for being one.
+    assert as_user('boss').post('/api/resources', json={**ROOM, 'owner_lab_id': 'lab-j'}).status_code == 403
 
 
 def test_equipment_is_seen_by_its_lab_and_whoever_it_is_shared_with(as_user):
@@ -338,10 +339,21 @@ def make_demo(world, group='cg-chem'):
     conn.close()
 
 
+def runs(world, username, lab_id):
+    """They become a lab admin (a lab lead who runs the lab) of a lab, joining it if need be."""
+    import sqlite3
+    conn = sqlite3.connect(world['paths']['suite'])
+    conn.execute("INSERT OR REPLACE INTO lab_members (username, lab_id, role, lab_admin) VALUES (?, ?, 'lab_lead', 1)",
+                 (username, lab_id))
+    conn.commit()
+    conn.close()
+
+
 def test_the_demo_sees_only_the_demos(as_user, world):
     make_demo(world)
+    runs(world, 'jo', 'lab-j')                                          # the demo's lab admin
     room = add(as_user('ana'), everyone=True)                          # a real lab's, shared with everyone
-    demo_room = add(as_user('boss'), owner_lab_id='lab-j', name='Demo microscope')
+    demo_room = add(as_user('jo'), owner_lab_id='lab-j', name='Demo microscope')
     seen = lambda who: [r['id'] for r in as_user(who).get('/api/resources').get_json()['resources']]
     assert room['id'] not in seen('jo') and demo_room['id'] in seen('jo')
     assert room['id'] in seen('lou')                                    # everyone else still sees it
@@ -462,3 +474,56 @@ def test_a_booking_under_way_can_still_change(as_user, monkeypatch):
     assert seen['ended'] is False and seen['can_edit'] is True
     res = ben.put(f"/api/bookings/{b['id']}", json={'end': at(day, '11:30')})
     assert res.status_code == 200, res.get_json()
+
+
+# --- an administrator has no extra rights here ----------------------------------------
+
+def test_an_administrator_cannot_run_or_see_another_labs_rooms(as_user, world):
+    ana = as_user('ana')
+    room = add(ana, everyone=False, shares=[])                         # the Gardiner lab's alone
+    booking = book(as_user('ben'), room, weekday_ahead(), '10:00', '11:00').get_json()['booking']
+    seen = lambda who: [r['id'] for r in as_user(who).get('/api/resources?retired=1').get_json()['resources']]
+    for who in ('boss', 'chief'):                                      # in no lab; a member of the Smith lab
+        admin = as_user(who)
+        me = admin.get('/api/me').get_json()['person']
+        assert me['can_add'] is False and me['role'] == 'member' and 'is_admin' not in me
+        assert room['id'] not in seen(who)
+        assert admin.get(f"/api/bookings/{booking['id']}").status_code == 404
+        assert admin.post('/api/resources', json={**ROOM, 'owner_lab_id': 'lab-g'}).status_code == 403
+        assert admin.put(f"/api/resources/{room['id']}", json={'name': 'Taken'}).status_code == 403
+        assert admin.post(f"/api/resources/{room['id']}/retire", json={'retired': True}).status_code == 403
+        assert admin.delete(f"/api/resources/{room['id']}").status_code == 403
+        assert admin.put(f"/api/bookings/{booking['id']}", json={'title': 'Mine now'}).status_code in (403, 404)
+        assert admin.delete(f"/api/bookings/{booking['id']}").status_code in (403, 404)
+        assert book(admin, room, weekday_ahead(), '12:00', '13:00').status_code == 404
+    # Shared with the chair group, the member of the Smith lab sees and books it, as sam does -- no more.
+    ana.put(f"/api/resources/{room['id']}", json={'shares': [{'type': 'chair_group', 'id': 'cg-plant'}]})
+    assert room['id'] in seen('chief') and room['id'] not in seen('boss')
+    chief = as_user('chief')
+    assert book(chief, room, weekday_ahead(), '12:00', '13:00').status_code == 201
+    assert chief.delete(f"/api/bookings/{booking['id']}").status_code == 403
+    assert chief.put(f"/api/resources/{room['id']}", json={'name': 'Taken'}).status_code == 403
+    # What is shared with everyone, everyone sees, administrators too.
+    ana.put(f"/api/resources/{room['id']}", json={'everyone': True})
+    assert room['id'] in seen('boss')
+    # The lab's own lab admin still runs it.
+    assert ana.put(f"/api/resources/{room['id']}", json={'name': 'Ours'}).status_code == 200
+    assert ana.delete(f"/api/bookings/{booking['id']}").status_code == 200
+
+
+def test_an_administrator_who_is_a_lab_admin_runs_that_lab_only(as_user, world):
+    runs(world, 'chief', 'lab-s')
+    chief = as_user('chief')
+    assert chief.get('/api/me').get_json()['person']['role'] == 'lab_admin'
+    theirs = add(chief, owner_lab_id='lab-s', name='Smith scope')
+    assert theirs['can_manage']
+    assert chief.post('/api/resources', json={**ROOM, 'owner_lab_id': 'lab-g'}).status_code == 403
+    ours = add(as_user('ana'))
+    assert chief.put(f"/api/resources/{ours['id']}", json={'name': 'Taken'}).status_code == 403
+    assert chief.delete(f"/api/resources/{ours['id']}").status_code == 403
+    assert as_user('sam').put(f"/api/resources/{theirs['id']}", json={'name': 'x'}).status_code == 403
+
+
+def test_the_rooms_and_equipment_tab_is_for_lab_admins(world):
+    tabs = world['app'].test_client().get('/suite-manifest.json').get_json()['tabs']
+    assert next(t for t in tabs if t['id'] == 'booking-manage')['roles'] == ['lab_admin']

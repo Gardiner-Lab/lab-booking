@@ -20,7 +20,7 @@ MANIFEST = {
         {'id': 'booking-mine', 'title': 'My bookings', 'icon': '📅', 'glyph': 'calendar', 'section': 'me',
          'src': '/booking/?embed=1#mine'},
         {'id': 'booking-manage', 'title': 'Rooms & equipment', 'icon': '🔬', 'glyph': 'box', 'section': 'admin',
-         'roles': ['admin', 'lab_admin'], 'src': '/booking/?embed=1#manage'},
+         'roles': ['lab_admin'], 'src': '/booking/?embed=1#manage'},
     ],
 }
 
