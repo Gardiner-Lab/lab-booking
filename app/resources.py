@@ -2,8 +2,9 @@
 What can be booked: rooms, equipment, growth chambers - added, changed and
 retired by the people who run them, not in code.
 
-    Belongs to   one of the suite's labs. Its lab admins (and administrators)
-                 add it, change it, retire it and manage its bookings.
+    Belongs to   one of the suite's labs. Its lab admins add it, change it,
+                 retire it and manage its bookings; the suite's administrators
+                 have no more say over it than anyone else.
     Shared with  its own lab always; and any other labs, chair groups, or
                  everyone, as its managers choose. Whoever it is shared with
                  sees it and books it.
@@ -21,7 +22,7 @@ from typing import Dict, List, Optional
 
 from app import times
 from app.db import connect
-from app.people import Person, chair_groups, labs
+from app.people import Person, chair_groups, demo_lab_ids, labs
 
 
 class Forbidden(Exception):
@@ -43,7 +44,9 @@ def _shares(conn, resource_id: str) -> List[dict]:
 
 
 def can_see(person: Person, row, shares: List[dict]) -> bool:
-    if person.is_admin or row['everyone'] or (row['owner_lab_id'] in person.lab_ids):
+    if person.in_demo and row['owner_lab_id'] not in demo_lab_ids():
+        return False      # the teaching demo sees the demo labs' rooms and equipment only
+    if row['everyone'] or (row['owner_lab_id'] in person.lab_ids):
         return True
     groups = person.chair_group_ids
     return any((s['type'] == 'lab' and s['id'] in person.lab_ids) or
@@ -51,7 +54,7 @@ def can_see(person: Person, row, shares: List[dict]) -> bool:
 
 
 def can_manage(person: Person, row) -> bool:
-    return person.is_admin or row['owner_lab_id'] in person.admin_lab_ids
+    return row['owner_lab_id'] in person.admin_lab_ids
 
 
 def always_open(row) -> bool:
@@ -118,8 +121,14 @@ def sharing_choices(person: Person) -> dict:
     """For the form: the labs it can belong to (theirs to run), and the labs and chair groups to share with."""
     run = person.admin_lab_ids
     all_labs = labs()
+    groups = chair_groups()
+    if person.in_demo:
+        # The demo shares among its own labs and chair group; it is not shown the real ones.
+        demo = demo_lab_ids()
+        all_labs = [lab for lab in all_labs if lab['id'] in demo]
+        groups = [g for g in groups if set(g['labs']) <= demo and g['labs']]
     return {'own_labs': [lab for lab in all_labs if lab['id'] in run],
-            'labs': all_labs, 'chair_groups': chair_groups()}
+            'labs': all_labs, 'chair_groups': groups}
 
 
 def _int(data, key, default, low, high, allow_none=False, what=''):
@@ -175,7 +184,7 @@ def _clean(person: Person, data: dict, old=None) -> dict:
     if owner not in lab_names:
         raise ValueError('Choose the lab it belongs to')
     if owner not in person.admin_lab_ids:
-        raise Forbidden("Only that lab's lab admins (or an administrator) can give it that lab")
+        raise Forbidden("Only that lab's lab admins can give it that lab")
     shares = data.get('shares') if 'shares' in data else None
     known_groups = {g['id'] for g in chair_groups()}
     if shares is not None:
@@ -235,7 +244,7 @@ def update(person: Person, resource_id: str, data: dict) -> dict:
     with connect() as conn:
         old = _get(conn, resource_id)
         if not can_manage(person, old):
-            raise Forbidden("Only its lab's lab admins (or an administrator) change it")
+            raise Forbidden("Only its lab's lab admins change it")
         clean = _clean(person, data, old)
         conn.execute(f'UPDATE resources SET {", ".join(f"{c} = ?" for c in COLUMNS)}, '
                      'updated_at = CURRENT_TIMESTAMP WHERE id = ?', (*[clean[c] for c in COLUMNS], resource_id))
@@ -247,7 +256,7 @@ def retire(person: Person, resource_id: str, retired: bool = True) -> dict:
     with connect() as conn:
         row = _get(conn, resource_id)
         if not can_manage(person, row):
-            raise Forbidden("Only its lab's lab admins (or an administrator) retire it")
+            raise Forbidden("Only its lab's lab admins retire it")
         conn.execute('UPDATE resources SET retired_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
                      (times.store(times.now()) if retired else None, resource_id))
         return get(person, resource_id, conn)
@@ -257,7 +266,7 @@ def delete(person: Person, resource_id: str) -> None:
     with connect() as conn:
         row = _get(conn, resource_id)
         if not can_manage(person, row):
-            raise Forbidden("Only its lab's lab admins (or an administrator) remove it")
+            raise Forbidden("Only its lab's lab admins remove it")
         if conn.execute('SELECT 1 FROM bookings WHERE resource_id = ? LIMIT 1', (resource_id,)).fetchone():
             raise ValueError('It has been booked: retire it instead, which keeps its bookings')
         conn.execute('DELETE FROM resources WHERE id = ?', (resource_id,))

@@ -47,7 +47,8 @@ def test_lab_admins_add_equipment_for_their_own_lab(as_user):
     assert ana.post('/api/resources', json={**ROOM, 'owner_lab_id': 'lab-s'}).status_code == 403
     for name in ('lead', 'ben'):        # a lab lead who is not lab admin, a member
         assert as_user(name).post('/api/resources', json=ROOM).status_code == 403
-    assert as_user('boss').post('/api/resources', json={**ROOM, 'owner_lab_id': 'lab-j'}).status_code == 201
+    # An administrator is no lab admin for being one.
+    assert as_user('boss').post('/api/resources', json={**ROOM, 'owner_lab_id': 'lab-j'}).status_code == 403
 
 
 def test_equipment_is_seen_by_its_lab_and_whoever_it_is_shared_with(as_user):
@@ -324,3 +325,205 @@ def test_every_page_reaches_the_suite_and_its_other_tools():
             continue
         assert 'class="tt-home" href="{{ links.suite_home }}"' in html, f'{page.name}: home link is not the suite'
         assert 'trellis/modules.js' in html, f'{page.name}: the other tools are not linked'
+
+
+# --- the teaching demo ----------------------------------------------------------
+
+def make_demo(world, group='cg-chem'):
+    """The suite's teaching demo: here the Chemistry chair group (the Jones lab, jo)."""
+    import sqlite3
+    conn = sqlite3.connect(world['paths']['suite'])
+    conn.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)')
+    conn.execute("INSERT OR REPLACE INTO settings VALUES ('demo.chair_group', ?)", (group,))
+    conn.commit()
+    conn.close()
+
+
+def runs(world, username, lab_id):
+    """They become a lab admin (a lab lead who runs the lab) of a lab, joining it if need be."""
+    import sqlite3
+    conn = sqlite3.connect(world['paths']['suite'])
+    conn.execute("INSERT OR REPLACE INTO lab_members (username, lab_id, role, lab_admin) VALUES (?, ?, 'lab_lead', 1)",
+                 (username, lab_id))
+    conn.commit()
+    conn.close()
+
+
+def test_the_demo_sees_only_the_demos(as_user, world):
+    make_demo(world)
+    runs(world, 'jo', 'lab-j')                                          # the demo's lab admin
+    room = add(as_user('ana'), everyone=True)                          # a real lab's, shared with everyone
+    demo_room = add(as_user('jo'), owner_lab_id='lab-j', name='Demo microscope')
+    seen = lambda who: [r['id'] for r in as_user(who).get('/api/resources').get_json()['resources']]
+    assert room['id'] not in seen('jo') and demo_room['id'] in seen('jo')
+    assert room['id'] in seen('lou')                                    # everyone else still sees it
+    assert book(as_user('jo'), room, weekday_ahead(), '10:00', '11:00').status_code == 404
+    # Only the demo's people to tag, and the real ones cannot be tagged.
+    assert as_user('jo').get('/api/people').get_json()['people'] == ['jo']
+    assert 'ana' in as_user('lou').get('/api/people').get_json()['people']
+    assert book(as_user('jo'), demo_room, weekday_ahead(), '10:00', '11:00', people=['ana']).status_code == 400
+    # A real lab sharing with the demo's lab does not reach it either.
+    as_user('ana').put(f"/api/resources/{room['id']}", json={'everyone': False, 'shares': [{'type': 'lab', 'id': 'lab-j'}]})
+    assert room['id'] not in seen('jo')
+
+
+# --- the search offers what can be booked -------------------------------------------
+
+def _book_slot(client, slot, minutes):
+    """Book a slot the way its "Book" button does: from its start, for the length given."""
+    start = datetime.fromisoformat(slot['start'].replace('Z', '+00:00'))
+    end = start + timedelta(minutes=minutes)
+    return client.post('/api/bookings', json={'resource_id': slot['resource_id'],
+                                              'start': start.isoformat(), 'end': end.isoformat()})
+
+
+def test_a_length_off_the_steps_is_offered_as_a_length_that_can_be_booked(as_user):
+    """
+    Asked for 45 minutes, a room booked in steps of 30 was offered as "Book 09:00-09:45", and booking
+    that was refused for not being on its steps. It is offered for the next whole step: 60.
+    """
+    ana, ben = as_user('ana'), as_user('ben')
+    add(ana)                                    # steps of 30, at least 30
+    day = weekday_ahead()
+    q = {'from': day.isoformat(), 'to': day.isoformat(), 'minutes': 45, 'time_from': '09:00', 'time_until': '12:00'}
+    slots = ben.get('/api/free', query_string=q).get_json()['slots']
+    assert slots, 'the room is free all morning'
+    assert all(s['minutes'] == 60 for s in slots), [s['minutes'] for s in slots]
+    res = _book_slot(ben, slots[0], slots[0]['minutes'])
+    assert res.status_code == 201, res.get_json()
+
+
+def test_a_length_shorter_than_the_least_is_offered_as_the_least(as_user):
+    """
+    Asked for 15 minutes, everything that is booked for at least 30 was left out, so nothing was found;
+    and the search said to try a shorter time. It is offered for its shortest booking instead.
+    """
+    ana, ben = as_user('ana'), as_user('ben')
+    add(ana)                                    # at least 30
+    day = weekday_ahead()
+    q = {'from': day.isoformat(), 'to': day.isoformat(), 'minutes': 15, 'time_from': '09:00', 'time_until': '12:00'}
+    slots = ben.get('/api/free', query_string=q).get_json()['slots']
+    assert slots, 'the room is free all morning'
+    assert slots[0]['minutes'] == 30
+    assert _book_slot(ben, slots[0], slots[0]['minutes']).status_code == 201
+
+
+def test_a_length_the_thing_cannot_take_is_still_left_out(as_user):
+    ana, ben = as_user('ana'), as_user('ben')
+    add(ana)                                    # at most 240
+    day = weekday_ahead()
+    q = {'from': day.isoformat(), 'to': day.isoformat(), 'minutes': 300}
+    assert ben.get('/api/free', query_string=q).get_json()['slots'] == []
+
+
+def test_every_length_the_search_offers_can_be_booked(as_user):
+    """The contract: whatever the search offers, its Book button books."""
+    ana, ben = as_user('ana'), as_user('ben')
+    add(ana)
+    add(ana, name='Bench', step_minutes=15, min_minutes=15, max_minutes=480)
+    for minutes in (15, 30, 45, 60, 90, 120, 180, 240):
+        day = weekday_ahead(days=3 + minutes // 15)    # a fresh day each, so earlier bookings do not get in the way
+        q = {'from': day.isoformat(), 'to': day.isoformat(), 'minutes': minutes, 'time_from': '08:00', 'time_until': '18:00'}
+        for slot in ben.get('/api/free', query_string=q).get_json()['slots']:
+            assert slot['minutes'] >= minutes
+            res = _book_slot(ben, slot, slot['minutes'])
+            assert res.status_code == 201, (minutes, slot['resource']['name'], res.get_json())
+            break
+
+
+# --- what has happened is kept --------------------------------------------------------
+
+def _clock(monkeypatch, day, hhmm):
+    """Move the tool's clock to a time on a day, as though that time had come."""
+    from app import times
+    moment = datetime.fromisoformat(at(day, hhmm)).astimezone(ZoneInfo('UTC'))
+    monkeypatch.setattr(times, 'now', lambda: moment)
+
+
+def test_a_booking_that_has_ended_is_kept_as_it_was(as_user, monkeypatch):
+    """
+    It is the calendar's record of who used what, and when: once over, nobody -- not whoever booked
+    it, not its managers, not someone tagged in it -- cancels it, moves it, changes it, or leaves it.
+    """
+    ana, ben, cal = as_user('ana'), as_user('ben'), as_user('cal')
+    room = add(ana)                                         # ana manages it
+    day = weekday_ahead()
+    b = book(ben, room, day, '10:00', '11:00', title='Imaging', people=['cal']).get_json()['booking']
+    _clock(monkeypatch, day, '12:00')
+
+    seen = ben.get(f"/api/bookings/{b['id']}").get_json()['booking']
+    assert seen['ended'] is True and seen['can_edit'] is False
+    for who in (ben, ana):                                  # whoever booked it, and its manager
+        assert who.delete(f"/api/bookings/{b['id']}").status_code == 400
+        assert who.put(f"/api/bookings/{b['id']}", json={'title': 'Renamed'}).status_code == 400
+        assert who.put(f"/api/bookings/{b['id']}", json={'end': at(day, '11:30')}).status_code == 400
+    res = cal.delete(f"/api/bookings/{b['id']}/people/me")  # someone tagged in it
+    assert res.status_code == 400 and 'already happened' in res.get_json()['error']
+    kept = ben.get(f"/api/bookings/{b['id']}").get_json()['booking']
+    assert kept['title'] == 'Imaging' and kept['status'] != 'cancelled' and kept['people'] == ['cal']
+
+
+def test_a_booking_under_way_can_still_change(as_user, monkeypatch):
+    """Locked once over, not before: one under way can still be run on, or cut short."""
+    ana, ben = as_user('ana'), as_user('ben')
+    room = add(ana)
+    day = weekday_ahead()
+    b = book(ben, room, day, '10:00', '11:00').get_json()['booking']
+    _clock(monkeypatch, day, '10:30')
+    seen = ben.get(f"/api/bookings/{b['id']}").get_json()['booking']
+    assert seen['ended'] is False and seen['can_edit'] is True
+    res = ben.put(f"/api/bookings/{b['id']}", json={'end': at(day, '11:30')})
+    assert res.status_code == 200, res.get_json()
+
+
+# --- an administrator has no extra rights here ----------------------------------------
+
+def test_an_administrator_cannot_run_or_see_another_labs_rooms(as_user, world):
+    ana = as_user('ana')
+    room = add(ana, everyone=False, shares=[])                         # the Gardiner lab's alone
+    booking = book(as_user('ben'), room, weekday_ahead(), '10:00', '11:00').get_json()['booking']
+    seen = lambda who: [r['id'] for r in as_user(who).get('/api/resources?retired=1').get_json()['resources']]
+    for who in ('boss', 'chief'):                                      # in no lab; a member of the Smith lab
+        admin = as_user(who)
+        me = admin.get('/api/me').get_json()['person']
+        assert me['can_add'] is False and me['role'] == 'member' and 'is_admin' not in me
+        assert room['id'] not in seen(who)
+        assert admin.get(f"/api/bookings/{booking['id']}").status_code == 404
+        assert admin.post('/api/resources', json={**ROOM, 'owner_lab_id': 'lab-g'}).status_code == 403
+        assert admin.put(f"/api/resources/{room['id']}", json={'name': 'Taken'}).status_code == 403
+        assert admin.post(f"/api/resources/{room['id']}/retire", json={'retired': True}).status_code == 403
+        assert admin.delete(f"/api/resources/{room['id']}").status_code == 403
+        assert admin.put(f"/api/bookings/{booking['id']}", json={'title': 'Mine now'}).status_code in (403, 404)
+        assert admin.delete(f"/api/bookings/{booking['id']}").status_code in (403, 404)
+        assert book(admin, room, weekday_ahead(), '12:00', '13:00').status_code == 404
+    # Shared with the chair group, the member of the Smith lab sees and books it, as sam does -- no more.
+    ana.put(f"/api/resources/{room['id']}", json={'shares': [{'type': 'chair_group', 'id': 'cg-plant'}]})
+    assert room['id'] in seen('chief') and room['id'] not in seen('boss')
+    chief = as_user('chief')
+    assert book(chief, room, weekday_ahead(), '12:00', '13:00').status_code == 201
+    assert chief.delete(f"/api/bookings/{booking['id']}").status_code == 403
+    assert chief.put(f"/api/resources/{room['id']}", json={'name': 'Taken'}).status_code == 403
+    # What is shared with everyone, everyone sees, administrators too.
+    ana.put(f"/api/resources/{room['id']}", json={'everyone': True})
+    assert room['id'] in seen('boss')
+    # The lab's own lab admin still runs it.
+    assert ana.put(f"/api/resources/{room['id']}", json={'name': 'Ours'}).status_code == 200
+    assert ana.delete(f"/api/bookings/{booking['id']}").status_code == 200
+
+
+def test_an_administrator_who_is_a_lab_admin_runs_that_lab_only(as_user, world):
+    runs(world, 'chief', 'lab-s')
+    chief = as_user('chief')
+    assert chief.get('/api/me').get_json()['person']['role'] == 'lab_admin'
+    theirs = add(chief, owner_lab_id='lab-s', name='Smith scope')
+    assert theirs['can_manage']
+    assert chief.post('/api/resources', json={**ROOM, 'owner_lab_id': 'lab-g'}).status_code == 403
+    ours = add(as_user('ana'))
+    assert chief.put(f"/api/resources/{ours['id']}", json={'name': 'Taken'}).status_code == 403
+    assert chief.delete(f"/api/resources/{ours['id']}").status_code == 403
+    assert as_user('sam').put(f"/api/resources/{theirs['id']}", json={'name': 'x'}).status_code == 403
+
+
+def test_the_rooms_and_equipment_tab_is_for_lab_admins(world):
+    tabs = world['app'].test_client().get('/suite-manifest.json').get_json()['tabs']
+    assert next(t for t in tabs if t['id'] == 'booking-manage')['roles'] == ['lab_admin']

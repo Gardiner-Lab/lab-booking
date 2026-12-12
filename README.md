@@ -3,13 +3,15 @@
 Trellis Tools' calendar for rooms and equipment: meeting rooms,
 microscopes, growth chambers, anything a lab books ahead.
 
-- **Rooms and equipment are added by people, not code.** A lab's lab admins (and
-  the suite's administrators) add them, with a kind (free text: Meeting room,
-  Microscope, ...), where they are, a colour, and their rules: how many bookings at
-  once (seats, shelves, blocks), the steps bookings start and end on, the
-  shortest and longest booking, how far ahead, and when they are open. Retired,
-  something is no longer booked and keeps its bookings; something never booked
-  can be removed.
+- **Rooms and equipment are added by people, not code.** A lab's lab admins add
+  them, with a kind (free text: Meeting room, Microscope, ...), where they are, a
+  colour, and their rules: how many bookings at once (seats, shelves, blocks), the
+  steps bookings start and end on, the shortest and longest booking, how far
+  ahead, and when they are open. Retired, something is no longer booked and keeps
+  its bookings; something never booked can be removed.
+- **The suite's administrators have no extra rights here.** They manage accounts
+  and access in the suite's portal; in Booking they are like anyone else, with
+  what their role gives them in the labs they belong to.
 - **Shared** with its own lab, and with any other labs, chair groups or everyone.
   Whoever it is shared with sees it and books it.
 - **A week calendar** for each thing, today highlighted with a line at the time

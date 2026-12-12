@@ -15,7 +15,7 @@ const KIND_IDEAS = ['Meeting room', 'Microscope', 'Growth chamber', 'PCR machine
   'Fume hood', 'Flow cabinet', 'Gel imager', 'Plate reader', 'Spectrophotometer'];
 const WEEKDAYS = [['1', 'Mon'], ['2', 'Tue'], ['3', 'Wed'], ['4', 'Thu'], ['5', 'Fri'], ['6', 'Sat'], ['7', 'Sun']];
 
-const state = { resources: [], kinds: [], people: null, choices: null };
+const state = { resources: [], kinds: [], people: null, choices: null, places: null };
 const $ = (id) => document.getElementById(id);
 
 /** A small element builder: el('td', { class: 'x', onclick }, 'text', child, ...). */
@@ -87,10 +87,35 @@ function fmtMinutes(m) {
 /* --- data ---------------------------------------------------------------------- */
 
 async function loadResources(retired = false) {
-  const data = await api('GET', `/resources${retired ? '?retired=1' : ''}`);
+  const [data] = await Promise.all([api('GET', `/resources${retired ? '?retired=1' : ''}`), loadPlaces()]);
   if (!retired) state.resources = data.resources;
   state.kinds = data.kinds;
   return data.resources;
+}
+
+/**
+ * Where each thing is on the Lab Map: the places a lab admin linked to it there (resource id -> place).
+ * Asked once; without a map in the suite, or with nothing linked, there are no links.
+ */
+async function loadPlaces() {
+  if (state.places || !BK.map) return state.places || new Map();
+  state.places = new Map();
+  try {
+    const res = await fetch(`${BK.map}/api/places`, { credentials: 'same-origin', cache: 'no-store' });
+    if (res.ok) {
+      for (const p of (await res.json()).places || []) if (p.resource_id) state.places.set(p.resource_id, p);
+    }
+  } catch { /* no map */ }
+  return state.places;
+}
+
+/** A link that opens the map on where a room or piece of equipment stands, if it is marked there. */
+function mapLink(resourceId, short = false) {
+  const p = state.places && state.places.get(resourceId);
+  if (!p) return null;
+  return el('a', { class: 'map-link', href: `${BK.map}/#place=${encodeURIComponent(p.id)}`, target: BK.embed ? '_top' : '_self',
+    title: `On the map: ${p.map}${p.room ? `, ${p.room}` : ''}`, onclick: (e) => e.stopPropagation() },
+  '📍 ', short ? 'map' : `On the map${p.room ? `: ${p.room}` : ''}`);
 }
 
 async function loadPeople() {
@@ -170,7 +195,7 @@ async function showCalendar(params) {
 
   const title = view === 'week'
     ? [el('h2', {}, el('span', { class: 'dot', style: `background:${resource.colour};margin-right:.4rem` }), resource.name),
-      el('span', { class: 'sub' }, [resource.location, rulesSummary(resource)].filter(Boolean).join(' · '))]
+      el('span', { class: 'sub' }, [resource.location, rulesSummary(resource)].filter(Boolean).join(' · ')), mapLink(resource.id)]
     : [el('h2', {}, `${kind} · ${fmtLongDay(start)}`)];
   const label = view === 'week' ? `${fmtDay(start)} – ${fmtDay(addDays(end, -1))}` : '';
   const jump = el('input', { type: 'date', value: ymd(date), 'aria-label': 'Go to a date',
@@ -263,7 +288,9 @@ function grid(columns, bookings, view) {
     const shade = (a, b) => b > a && col.append(el('div', { class: 'closed', style: `top:${a * pxPerMin}px;height:${(b - a) * pxPerMin}px` }));
     if (!open) shade(0, DAY_MIN); else { shade(0, open[0]); shade(open[1], DAY_MIN); }
     if (today) {
-      col.append(el('div', { class: 'now', style: `top:${(now.getHours() * 60 + now.getMinutes()) * pxPerMin}px` }));
+      const gone = now.getHours() * 60 + now.getMinutes();
+      col.append(el('div', { class: 'gone', style: `top:0;height:${gone * pxPerMin}px`, title: 'This time has passed' }));
+      col.append(el('div', { class: 'now', style: `top:${gone * pxPerMin}px` }));
     }
     const mine = lanes(bookings.filter((b) => b.resource_id === c.resource.id && new Date(b.start) < dayEnd && new Date(b.end) > dayStart)
       .map((b) => ({ b, s: Math.max(0, (new Date(b.start) - dayStart) / 60000), e: Math.min(DAY_MIN, (new Date(b.end) - dayStart) / 60000) })));
@@ -300,6 +327,10 @@ function pickOn(col, column, pxPerMin) {
   };
   col.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
+    if (atMin(column.day, Math.floor(at(e) / step) * step) < new Date(Date.now() - 60000)) {
+      toast('That time has passed', 'error');
+      return;
+    }
     from = at(e);
     col.setPointerCapture(e.pointerId);
     sel = el('div', { class: 'sel' });
@@ -392,7 +423,7 @@ async function openBooking({ booking = null, resource, start, end }) {
     if (!ev.target.classList.contains('really')) { ev.target.classList.add('really'); ev.target.textContent = 'Really cancel?'; return; }
     try { await api('DELETE', `/bookings/${booking.id}`); dlg.close(); toast('Cancelled.'); route(); } catch (err) { showError(err); }
   } }, closedTime ? 'Remove' : 'Cancel booking') : null;
-  const leaveBtn = booking && !booking.can_edit && booking.tagged ? el('button', { type: 'button', class: 'btn btn-danger', onclick: async () => {
+  const leaveBtn = booking && !booking.can_edit && !booking.ended && booking.tagged ? el('button', { type: 'button', class: 'btn btn-danger', onclick: async () => {
     try { await api('DELETE', `/bookings/${booking.id}/people/me`); dlg.close(); toast('You are out of that booking.'); route(); } catch (err) { showError(err); }
   } }, 'Take me out') : null;
   const showError = (err) => { error.textContent = err.message; error.hidden = false; };
@@ -408,6 +439,8 @@ async function openBooking({ booking = null, resource, start, end }) {
     closedTime ? null : field('People in it', tags.node),
     closedTime ? null : el('p', { class: 'hint', style: 'margin:-.4rem 0 0' }, 'They see it in their bookings and on that day in their Lab Notebook.'),
     field('Notes', notes),
+    // Why nothing here can be changed, when that is the reason.
+    booking && booking.ended ? el('p', { class: 'hint' }, 'This booking has ended, so it is kept as it was: it is the record of who used what, and when.') : null,
     el('div', { class: 'foot' }, el('span', { class: 'left' }, cancelBtn, leaveBtn),
       el('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, editable ? 'Close' : 'Done'),
       editable ? el('button', { type: 'submit', class: 'btn btn-primary' }, booking ? 'Save' : 'Book') : null));
@@ -488,11 +521,17 @@ function drawSlots(box, slots, minutes) {
     list.map((s) => {
       const r = resourceById(s.resource_id);
       const start = new Date(s.start);
-      const end = addMin(start, minutes);
+      const length = s.minutes || minutes;
+      const end = addMin(start, length);
+      // Longer than asked when this thing takes a longer booking, or only whole steps of its own.
+      const why = length === minutes ? null
+        : (r && r.min_minutes > minutes) ? `its shortest booking is ${fmtMinutes(r.min_minutes)}`
+          : `it is booked in steps of ${fmtMinutes(s.resource.step_minutes)}`;
       return el('div', { class: 'slot' },
         el('span', { class: 'dot', style: `background:${s.resource.colour}` }),
         el('span', { class: 'what' }, el('b', {}, s.resource.name), el('span', { class: 'hint' }, [s.resource.kind, s.resource.location].filter(Boolean).join(' · '))),
-        el('span', { class: 'when' }, `free ${fmtSpan(s.start, s.end)}`),
+        el('span', { class: 'when' }, `free ${fmtSpan(s.start, s.end)}`,
+          why ? el('span', { class: 'hint' }, ` · booked for ${fmtMinutes(length)}: ${why}`) : null),
         el('button', { class: 'btn', type: 'button', onclick: () => go('calendar', { id: s.resource_id, d: day }) }, 'Calendar'),
         el('button', { class: 'btn btn-primary', type: 'button', onclick: () => openBooking({ resource: r, start, end }) },
           `Book ${hm(start)}–${hm(end)}`));
@@ -527,6 +566,7 @@ async function showMine(params) {
         el('span', { class: 'dot', style: `background:${b.resource.colour}` }),
         el('span', { class: 'when' }, fmtSpan(b.start, b.end)),
         el('span', { class: 'what' }, el('b', {}, b.resource.name, b.resource.location ? el('span', { class: 'hint' }, ` · ${b.resource.location}`) : null),
+          mapLink(b.resource_id, true),
           el('span', {}, b.title || ''),
           el('span', { class: 'hint', style: 'display:block' }, b.mine ? (b.people.length ? `With ${b.people.join(', ')}` : 'Just you')
             : `Booked by ${b.booked_by}${b.people.length > 1 ? `, with ${b.people.filter((p) => p !== BK.person.username).join(', ')}` : ''}`)),
@@ -560,7 +600,7 @@ async function showManage() {
       el('thead', {}, el('tr', {}, ['', 'Name', 'Kind', 'Belongs to · shared with', 'Rules', 'Bookings', ''].map((h) => el('th', {}, h)))),
       el('tbody', {}, all.map((r) => el('tr', { class: r.retired_at ? 'retired' : '' },
         el('td', {}, el('span', { class: 'dot', style: `background:${r.colour}` })),
-        el('td', {}, el('b', {}, r.name), r.location ? el('div', { class: 'hint' }, r.location) : null,
+        el('td', {}, el('b', {}, r.name), r.location ? el('div', { class: 'hint' }, r.location) : null, mapLink(r.id),
           r.retired_at ? el('span', { class: 'badge retired' }, 'retired') : null),
         el('td', {}, r.kind),
         el('td', {}, shareText(r)),

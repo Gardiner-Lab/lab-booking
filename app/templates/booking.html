@@ -23,7 +23,7 @@
         <a href="{{ request.script_root }}/help">Help</a>
         <a href="{{ request.script_root }}/about">About</a>
     </nav>
-    <span class="tt-user">{{ person.username }}{% if person.labs %} · {{ person.labs[0].lab }}{% endif %}{% if person.is_admin %} · admin{% endif %}</span>
+    <span class="tt-user">{{ person.username }}{% if person.labs %} · {{ person.labs[0].lab }}{% endif %}</span>
     <a class="tt-logout" href="{{ links.logout }}">Log out</a>
 </header>
 {% endif %}
@@ -34,6 +34,7 @@
     window.BK = {
         base: {{ request.script_root | tojson }},
         notebook: {{ links.notebook | tojson }},
+        map: {{ links.map | tojson }},
         person: {{ person.to_dict() | tojson }},
         embed: {{ 'true' if embed else 'false' }},
     };
