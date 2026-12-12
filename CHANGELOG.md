@@ -4,6 +4,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
+### Changed
+- **The suite's icons in place of typed symbols.** Adding, the day and week arrows, taking someone out of a
+  booking and opening the calendar in a tab show Trellis Tools' own drawn icons rather than ＋, ‹ ›, × and ↗.
 
 ## [0.7.0] - 2026-12-11
 ### Changed

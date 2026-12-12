@@ -36,6 +36,9 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+/** One of Trellis Tools' drawn icons (static/trellis/glyphs), sized to the text around it. */
+const glyph = (name) => el('img', { class: 'tt-glyph', src: `${BK.base}/static/trellis/glyphs/${name}.svg`, alt: '' });
+
 function toast(message, kind = '') {
   const t = el('div', { class: `toast ${kind}` }, message);
   $('toasts').append(t);
@@ -153,7 +156,7 @@ async function showCalendar(params) {
   if (!state.resources.length) {
     main.replaceChildren(el('div', { class: 'empty' },
       el('p', {}, 'Nothing to book yet.'),
-      BK.person.can_add ? el('p', {}, el('a', { class: 'btn btn-primary', href: '#manage' }, '＋ Add a room or piece of equipment'))
+      BK.person.can_add ? el('p', {}, el('a', { class: 'btn btn-primary', href: '#manage' }, glyph('add'), ' Add a room or piece of equipment'))
         : el('p', {}, 'Your lab admin adds the rooms and equipment people book.'),
       el('p', { class: 'hint' }, 'New here? ', el('a', { href: `${BK.base}/help` }, 'How to use Booking'),
         BK.person.can_add ? ' — booking, finding a free slot, and adding a room or instrument.' : ' — booking, finding a free slot, and the rules each thing has.')));
@@ -203,9 +206,9 @@ async function showCalendar(params) {
   const move = (n) => go('calendar', { id: resource.id, d: ymd(addDays(date, n * step)), v: view, k: view === 'day' ? kind : '' });
   const tools = el('div', { class: 'cal-tools' }, ...title, el('span', { class: 'spacer' }),
     el('span', { class: 'sub' }, label),
-    el('button', { class: 'btn', type: 'button', title: view === 'week' ? 'The week before' : 'The day before', onclick: () => move(-1) }, '‹'),
+    el('button', { class: 'btn', type: 'button', title: view === 'week' ? 'The week before' : 'The day before', onclick: () => move(-1) }, glyph('chevron-left')),
     el('button', { class: 'btn', type: 'button', onclick: () => go('calendar', { id: resource.id, v: view, k: view === 'day' ? kind : '' }) }, 'Today'),
-    el('button', { class: 'btn', type: 'button', title: view === 'week' ? 'The week after' : 'The day after', onclick: () => move(1) }, '›'),
+    el('button', { class: 'btn', type: 'button', title: view === 'week' ? 'The week after' : 'The day after', onclick: () => move(1) }, glyph('chevron-right')),
     jump,
     el('span', { class: 'segmented' },
       el('button', { type: 'button', class: view === 'week' ? 'on' : '', onclick: () => go('calendar', { id: resource.id, d: ymd(date) }) }, 'Week'),
@@ -215,7 +218,7 @@ async function showCalendar(params) {
       const now = new Date();
       const s = atMin(midnight(now), Math.ceil((now.getHours() * 60 + now.getMinutes()) / resource.step_minutes) * resource.step_minutes);
       openBooking({ resource, start: s, end: addMin(s, Math.max(resource.min_minutes, 60)) });
-    } }, '＋ Book'));
+    } }, glyph('add'), ' Book'));
 
   const columns = view === 'week'
     ? Array.from({ length: 7 }, (_, i) => ({ day: addDays(start, i), resource }))
@@ -364,7 +367,7 @@ function tagInput(initial, disabled) {
   const datalist = el('datalist', { id: listId });
   loadPeople().then((all) => datalist.replaceChildren(...all.filter((p) => p !== BK.person.username).map((p) => el('option', { value: p }))));
   const draw = () => box.replaceChildren(...people.map((p) => el('span', { class: 'chip' }, p,
-    disabled ? null : el('button', { type: 'button', title: `Take ${p} out`, onclick: () => { people.splice(people.indexOf(p), 1); draw(); } }, '×'))),
+    disabled ? null : el('button', { type: 'button', title: `Take ${p} out`, onclick: () => { people.splice(people.indexOf(p), 1); draw(); } }, glyph('close')))),
   input, datalist);
   const add = () => {
     const names = input.value.split(/[,;\s]+/).map((s) => s.trim()).filter(Boolean);
@@ -557,7 +560,7 @@ async function showMine(params) {
       el('span', { class: 'actions' },
         el('label', { class: 'checks' }, el('input', { type: 'checkbox', checked: past, onchange: (e) => go('mine', { past: e.target.checked ? '1' : '' }) }),
           ' The past month too'),
-        BK.embed ? el('a', { class: 'btn', href: `${BK.base}/#calendar`, target: '_top' }, 'Open the calendar ↗')
+        BK.embed ? el('a', { class: 'btn', href: `${BK.base}/#calendar`, target: '_top' }, 'Open the calendar ', glyph('external'))
           : el('a', { class: 'btn btn-primary', href: '#find' }, 'Find a free slot'))),
     ...(bookings.length ? [] : [el('p', { class: 'empty' }, 'Nothing booked. Bookings you make, and those you are tagged in, show here.')]),
     ...[...byDay.entries()].map(([day, list]) => el('div', { class: 'day-group' },
@@ -593,7 +596,7 @@ async function showManage() {
   };
   $('main').replaceChildren(
     el('div', { class: 'page-head' }, el('h1', {}, 'Rooms & equipment'),
-      el('button', { class: 'btn btn-primary', type: 'button', onclick: () => editResource(null) }, '＋ Add a room or piece of equipment')),
+      el('button', { class: 'btn btn-primary', type: 'button', onclick: () => editResource(null) }, glyph('add'), ' Add a room or piece of equipment')),
     el('p', { class: 'hint' }, 'What your labs’ people book. Add anything, share it with other labs and chair groups, set its rules. '
       + 'Retire what is gone: its bookings stay in people’s notebooks.'),
     all.length ? el('div', { class: 'card table-scroll' }, el('table', { class: 'data' },
